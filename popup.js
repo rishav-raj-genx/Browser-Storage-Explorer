@@ -20,30 +20,45 @@ function formatBytes(bytes) {
 }
 
 function renderRows(items) {
-  storageTableBody.innerHTML = "";
+  storageTableBody.replaceChildren();
   if (!items.length) {
+    emptyState.textContent = "No storage items found.";
     emptyState.style.display = "block";
     return;
   }
 
   emptyState.style.display = "none";
+  const fragment = document.createDocumentFragment();
 
   items.forEach((item) => {
     const row = document.createElement("tr");
 
-    row.innerHTML = `
-      <td>${item.type}</td>
-      <td>${item.key}</td>
-      <td><pre>${item.value}</pre></td>
-      <td>${formatBytes(item.size)}</td>
-      <td><button data-type="${item.type}" data-key="${item.key}">Remove</button></td>
-    `;
-    storageTableBody.appendChild(row);
+    const typeCell = document.createElement("td");
+    typeCell.textContent = item.type;
+
+    const keyCell = document.createElement("td");
+    keyCell.textContent = item.key;
+
+    const valueCell = document.createElement("td");
+    const pre = document.createElement("pre");
+    pre.textContent = item.value;
+    valueCell.appendChild(pre);
+
+    const sizeCell = document.createElement("td");
+    sizeCell.textContent = formatBytes(item.size);
+
+    const actionCell = document.createElement("td");
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.textContent = "Remove";
+    removeBtn.addEventListener("click", () => removeItem({ type: item.type, key: item.key }));
+    actionCell.appendChild(removeBtn);
+
+    row.append(typeCell, keyCell, valueCell, sizeCell, actionCell);
+    fragment.appendChild(row);
   });
 
-  storageTableBody.querySelectorAll("button").forEach((button) => {
-    button.addEventListener("click", () => removeItem(button.dataset));
-  });
+  storageTableBody.appendChild(fragment);
 }
 
 function updateSummary(items) {
@@ -70,31 +85,37 @@ function refreshUI() {
   updateSummary(items);
 }
 
+function isInspectableUrl(url) {
+  return typeof url === "string" && /^https?:\/\//i.test(url);
+}
+
 function fetchPageStorage(tabId) {
-  return chrome.scripting.executeScript({
-    target: { tabId },
-    func: () => {
-      const local = [];
-      const session = [];
+  return chrome.scripting
+    .executeScript({
+      target: { tabId },
+      func: () => {
+        const local = [];
+        const session = [];
 
-      for (let i = 0; i < localStorage.length; i++) {
-        const key = localStorage.key(i);
-        local.push({ type: "localStorage", key, value: localStorage.getItem(key) });
-      }
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          local.push({ type: "localStorage", key: String(key), value: String(localStorage.getItem(key) ?? "") });
+        }
 
-      for (let i = 0; i < sessionStorage.length; i++) {
-        const key = sessionStorage.key(i);
-        session.push({ type: "sessionStorage", key, value: sessionStorage.getItem(key) });
-      }
+        for (let i = 0; i < sessionStorage.length; i++) {
+          const key = sessionStorage.key(i);
+          session.push({ type: "sessionStorage", key: String(key), value: String(sessionStorage.getItem(key) ?? "") });
+        }
 
-      return { local, session };
-    }
-  }).then((results) => results[0].result);
+        return { local, session };
+      },
+    })
+    .then((results) => results?.[0]?.result || { local: [], session: [] });
 }
 
 function fetchCookies(url) {
   return new Promise((resolve) => {
-    chrome.cookies.getAll({ url }, (cookies) => {
+    chrome.cookies.getAll({ url }, (cookies = []) => {
       const list = cookies.map((cookie) => ({
         type: "cookies",
         key: cookie.name,
@@ -108,9 +129,9 @@ function fetchCookies(url) {
 function loadStorage() {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const tab = tabs[0];
-    if (!tab || !tab.url || tab.url.startsWith("chrome://")) {
-      storageTableBody.innerHTML = "";
-      emptyState.textContent = "Open a normal webpage to inspect storage.";
+    if (!tab || !isInspectableUrl(tab.url)) {
+      storageTableBody.replaceChildren();
+      emptyState.textContent = "Open an HTTP/HTTPS webpage to inspect storage.";
       emptyState.style.display = "block";
       summary.textContent = "";
       return;
@@ -137,7 +158,7 @@ function loadStorage() {
         refreshUI();
       })
       .catch((err) => {
-        storageTableBody.innerHTML = "";
+        storageTableBody.replaceChildren();
         emptyState.textContent = `Unable to inspect storage: ${err.message || err}`;
         emptyState.style.display = "block";
         summary.textContent = "";
@@ -148,43 +169,49 @@ function loadStorage() {
 function removeItem({ type, key }) {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const tab = tabs[0];
-    if (!tab || !tab.url) return;
+    if (!tab || !isInspectableUrl(tab.url)) return;
 
     if (type === "cookies") {
-      const url = tab.url;
-      chrome.cookies.remove({ url, name: key }, () => loadStorage());
+      chrome.cookies.remove({ url: tab.url, name: key }, () => loadStorage());
     } else {
-      chrome.scripting.executeScript({
-        target: { tabId: tab.id },
-        func: (type, key) => {
-          if (type === "localStorage") localStorage.removeItem(key);
-          if (type === "sessionStorage") sessionStorage.removeItem(key);
+      chrome.scripting.executeScript(
+        {
+          target: { tabId: tab.id },
+          func: (storageType, storageKey) => {
+            if (storageType === "localStorage") localStorage.removeItem(storageKey);
+            if (storageType === "sessionStorage") sessionStorage.removeItem(storageKey);
+          },
+          args: [type, key],
         },
-        args: [type, key]
-      }, loadStorage);
+        loadStorage
+      );
     }
   });
 }
 
-function clearAll() {
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    const tab = tabs[0];
-    if (!tab || !tab.url) return;
+async function clearAll() {
+  if (!confirm("Clear all localStorage, sessionStorage, and non-HttpOnly cookies for this page?")) {
+    return;
+  }
 
-    chrome.scripting.executeScript({
+  chrome.tabs.query({ active: true, currentWindow: true }, async (tabs) => {
+    const tab = tabs[0];
+    if (!tab || !isInspectableUrl(tab.url)) return;
+
+    await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: () => {
         localStorage.clear();
         sessionStorage.clear();
-      }
+      },
     });
 
-    chrome.cookies.getAll({ url: tab.url }, (cookies) => {
-      cookies.forEach((cookie) => {
-        chrome.cookies.remove({ url: tab.url, name: cookie.name });
-      });
-      setTimeout(loadStorage, 300);
-    });
+    const cookies = await chrome.cookies.getAll({ url: tab.url });
+    await Promise.all(
+      cookies.map((cookie) => chrome.cookies.remove({ url: tab.url, name: cookie.name }))
+    );
+
+    loadStorage();
   });
 }
 

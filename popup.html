@@ -13,15 +13,15 @@
   </header>
 
   <section class="controls">
-    <input id="search" placeholder="Search keys and values" />
+    <input id="search" name="search" aria-label="Search keys and values" placeholder="Search keys and values" />
     <div class="tabs">
-      <button class="tab active" data-type="all">All</button>
-      <button class="tab" data-type="localStorage">Local</button>
-      <button class="tab" data-type="sessionStorage">Session</button>
-      <button class="tab" data-type="cookies">Cookies</button>
+      <button type="button" class="tab active" data-type="all">All</button>
+      <button type="button" class="tab" data-type="localStorage">Local</button>
+      <button type="button" class="tab" data-type="sessionStorage">Session</button>
+      <button type="button" class="tab" data-type="cookies">Cookies</button>
     </div>
-    <button id="refresh">Refresh</button>
-    <button id="clearAll">Clear All</button>
+    <button type="button" id="refresh">Refresh</button>
+    <button type="button" id="clearAll">Clear All</button>
   </section>
 
   <div class="table-wrapper">
